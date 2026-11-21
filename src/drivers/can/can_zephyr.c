@@ -3,6 +3,8 @@
 #include <csp/csp.h>
 #include <csp/drivers/can_zephyr.h>
 
+#include "../../interfaces/csp_if_can_pbuf.h"
+
 #include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/thread.h>
@@ -63,6 +65,8 @@ static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 		/* Read CAN frame */
 		ret = k_msgq_get(rx_msgq, &frame, CSP_CAN_RX_MSGQ_TIME_OUT);
 		if (ret == -EAGAIN) {
+			/* A quiet bus still releases partial packets that timed out */
+			csp_can_pbuf_cleanup(iface->interface_data, NULL);
 			continue;
 		} else if (ret < 0) {
 			LOG_ERR("[%s] k_msgq_get() failed, errno %d", iface->name, ret);

@@ -97,6 +97,17 @@ config CSP_BUFFER_SIZE
 	help
 	  This value specifies the number bytes in each packet buffer.
 
+config CSP_CAN_PBUF_MAX
+	int "Most partly received CAN packets held per interface"
+	default 8
+	help
+	  Each CAN packet being reassembled holds one packet buffer until its
+	  last frame arrives or it times out. Beyond this many on one
+	  interface, a new packet is dropped and counted instead of taking
+	  another buffer, so a sender that starts packets and never finishes
+	  them cannot take every buffer from the node. Must leave room in
+	  CSP_BUFFER_COUNT for the reserved buffers and local traffic.
+
 config CSP_BUFFER_COUNT
 	int "Number of total packet buffers"
 	default 15
