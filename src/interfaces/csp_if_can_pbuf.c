@@ -52,14 +52,8 @@ csp_packet_t * csp_can_pbuf_new(csp_can_interface_data_t * ifdata, uint32_t id, 
 
 	uint32_t now = (task_woken) ? csp_get_ms_isr() : csp_get_ms();
 
-	csp_packet_t * packet = NULL;
-	if (csp_iflist_get_by_addr(csp_id.dst) != NULL) {
-		/* The packet is for us, make sure we don't silently ignore the situation if we can't process it */
-		packet = (task_woken) ? csp_buffer_get_always_isr() : csp_buffer_get_always();
-	} else  {
-		/* The packet is not for us, it is ok to drop it if we don't have enough buffers*/
-		packet = (task_woken) ? csp_buffer_get_isr(0) : csp_buffer_get(0);
-	}
+	/* Pool exhaustion is a drop for the caller to count, never a panic, whether or not the packet is for us */
+	csp_packet_t * packet = (task_woken) ? csp_buffer_get_isr(0) : csp_buffer_get(0);
 
 	if (packet == NULL) {
 		return packet;
