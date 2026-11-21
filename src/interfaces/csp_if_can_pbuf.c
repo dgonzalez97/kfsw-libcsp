@@ -7,11 +7,20 @@
 #include <csp/arch/csp_time.h>
 #include <csp/interfaces/csp_if_can.h>
 #include <csp/csp_iflist.h>
+#include <csp/csp_debug.h>
 
 #include "../csp_buffer_private.h"
 
 /* Buffer element timeout in ms */
 #define PBUF_TIMEOUT_MS 1000
+
+#ifndef CSP_CAN_PBUF_MAX
+#define CSP_CAN_PBUF_MAX 8
+#endif
+
+/* Partial packets must never reach the reserve, or local traffic starves */
+_Static_assert(CSP_CAN_PBUF_MAX > 0 && CSP_CAN_PBUF_MAX + CSP_BUFFER_RESERVED_COUNT < CSP_BUFFER_COUNT,
+			   "CSP_CAN_PBUF_MAX leaves no buffer for local traffic");
 
 void csp_can_pbuf_free(csp_can_interface_data_t * ifdata, csp_packet_t * buffer, int buf_free, int * task_woken) {
 
@@ -52,10 +61,21 @@ csp_packet_t * csp_can_pbuf_new(csp_can_interface_data_t * ifdata, uint32_t id, 
 
 	uint32_t now = (task_woken) ? csp_get_ms_isr() : csp_get_ms();
 
+	/* A sender that starts packets and never finishes them may hold only so many buffers */
+	unsigned int held = 0;
+	for (csp_packet_t * p = ifdata->pbufs; p != NULL; p = p->next) {
+		held++;
+	}
+	if (held >= CSP_CAN_PBUF_MAX) {
+		csp_dbg_can_errno = CSP_DBG_CAN_ERR_RX_OUT;
+		return NULL;
+	}
+
 	/* Pool exhaustion is a drop for the caller to count, never a panic, whether or not the packet is for us */
 	csp_packet_t * packet = (task_woken) ? csp_buffer_get_isr(0) : csp_buffer_get(0);
 
 	if (packet == NULL) {
+		csp_dbg_can_errno = CSP_DBG_CAN_ERR_RX_OUT;
 		return packet;
 	}
 
@@ -90,6 +110,8 @@ void csp_can_pbuf_cleanup(csp_can_interface_data_t * ifdata, int * task_woken) {
 			} else {
 				ifdata->pbufs = next;
 			}
+
+			csp_dbg_can_errno = CSP_DBG_CAN_ERR_INCOMPLETE;
 
 			if (task_woken == NULL) {
 				csp_buffer_free(packet);
