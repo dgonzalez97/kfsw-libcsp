@@ -15,7 +15,6 @@ typedef struct {
 	void * user_data;
 	csp_usart_fd_t fd;
 	struct k_thread rx_thread;
-	atomic_t rx_passes;
 	int cbuf_len;
 	uint8_t cbuf[CONFIG_CSP_UART_RX_BUFFER_LENGTH + 1];
 } usart_context_t;
@@ -25,12 +24,13 @@ static K_THREAD_STACK_ARRAY_DEFINE(uart_rx_stack,
 static uint8_t uart_rx_thread_idx = 0;
 /* Open is serialized by the caller; contexts live for the image lifetime. */
 static usart_context_t * uart_contexts[CONFIG_CSP_UART_RX_THREAD_NUM];
+static atomic_t usart_rx_passes[CONFIG_CSP_UART_RX_THREAD_NUM];
 
 uint32_t csp_usart_rx_passes(csp_usart_fd_t fd) {
 	for (size_t i = 0; i < CONFIG_CSP_UART_RX_THREAD_NUM; i++) {
 		usart_context_t * ctx = uart_contexts[i];
 		if (ctx != NULL && ctx->fd == fd) {
-			return (uint32_t)atomic_get(&ctx->rx_passes);
+			return (uint32_t)atomic_get(&usart_rx_passes[i]);
 		}
 	}
 	return 0;
@@ -92,14 +92,14 @@ int csp_usart_zephyr_process_char(usart_context_t * ctx) {
 
 void csp_usart_rx_thread(void * arg1, void * arg2, void * arg3) {
 	usart_context_t * ctx = arg1;
+	atomic_t * rx_passes = arg2;
 
-	ARG_UNUSED(arg2);
 	ARG_UNUSED(arg3);
 
 	LOG_DBG("[%s] start uart rx polling thread", ctx->name);
 
 	while (true) {
-		atomic_inc(&ctx->rx_passes);
+		atomic_inc(rx_passes);
 		int ret = csp_usart_zephyr_process_char(ctx);
 
 		if (ret < 0) {
@@ -131,7 +131,7 @@ int csp_usart_open(const csp_usart_conf_t * conf, csp_usart_callback_t rx_callba
 	ctx->user_data = user_data;
 	ctx->fd = device_get_binding(conf->device);
 	ctx->cbuf_len = 0;
-	atomic_set(&ctx->rx_passes, 0);
+	atomic_set(&usart_rx_passes[uart_rx_thread_idx], 0);
 
 	if (!device_is_ready(ctx->fd)) {
 		LOG_ERR("%s: [%s] Failed to bind UART device\n", __func__, conf->device);
@@ -144,7 +144,7 @@ int csp_usart_open(const csp_usart_conf_t * conf, csp_usart_callback_t rx_callba
 	k_tid_t rx_tid = k_thread_create(&ctx->rx_thread, uart_rx_stack[uart_rx_thread_idx],
 									 K_THREAD_STACK_SIZEOF(uart_rx_stack[uart_rx_thread_idx]),
 									 (k_thread_entry_t)csp_usart_rx_thread,
-									 ctx, NULL, NULL,
+									 ctx, &usart_rx_passes[uart_rx_thread_idx], NULL,
 									 CONFIG_CSP_UART_RX_THREAD_PRIORITY, 0, K_NO_WAIT);
 	if (!rx_tid) {
 		LOG_ERR("%s: [%s] k_thread_create() failed", __func__, conf->device);

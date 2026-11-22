@@ -30,7 +30,6 @@ typedef struct {
 	struct k_msgq rx_msgq;
 	uint8_t rx_msgq_buf[CONFIG_CSP_CAN_RX_MSGQ_DEPTH * sizeof(struct can_frame)];
 	struct k_thread rx_thread;
-	atomic_t rx_passes;
 	size_t rx_stack_index;
 	int filter_id;
 	struct k_event stop_can_event;
@@ -47,13 +46,14 @@ static K_THREAD_STACK_ARRAY_DEFINE(rx_stack,
 /* Interface open/stop calls are serialized by the caller. Each live RX thread
    keeps its own slot, including while a stop attempt has failed. */
 static bool rx_stack_used[CONFIG_CSP_CAN_RX_THREAD_NUM];
+static atomic_t can_rx_passes[CONFIG_CSP_CAN_RX_THREAD_NUM];
 
 uint32_t csp_can_rx_passes(const csp_iface_t * iface) {
 	if (iface == NULL || iface->driver_data == NULL) {
 		return 0;
 	}
 	can_context_t * ctx = iface->driver_data;
-	return (uint32_t)atomic_get(&ctx->rx_passes);
+	return (uint32_t)atomic_get(&can_rx_passes[ctx->rx_stack_index]);
 }
 
 static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
@@ -74,7 +74,7 @@ static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 			break;
 		}
 
-		atomic_inc(&ctx->rx_passes);
+		atomic_inc(&can_rx_passes[ctx->rx_stack_index]);
 
 		/* Read CAN frame */
 		ret = k_msgq_get(rx_msgq, &frame, CSP_CAN_RX_MSGQ_TIME_OUT);
@@ -262,7 +262,7 @@ int csp_can_open_and_add_interface(const struct device * device, const char * if
 	ctx->device = device;
 	ctx->filter_id = -1;
 	ctx->rx_stack_index = rx_stack_index;
-	atomic_set(&ctx->rx_passes, 0);
+	atomic_set(&can_rx_passes[rx_stack_index], 0);
 	k_event_init(&ctx->stop_can_event);
 	k_mutex_init(&ctx->tx_lock);
 	k_sem_init(&ctx->tx_done, 0, 1);
