@@ -9,10 +9,12 @@
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/thread.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
+#include <stdio.h>
 
 LOG_MODULE_REGISTER(csp_can_driver);
 
-#define CSP_CAN_RX_MSGQ_TIME_OUT K_MSEC(1000)
+#define CSP_CAN_RX_MSGQ_TIME_OUT K_MSEC(CSP_CAN_RX_IDLE_WAKE_MS)
 #define CSP_CAN_TX_TIME_OUT      K_MSEC(100)
 #define CSP_CAN_RX_THREAD_JOIN_TIME_OUT K_MSEC(1500)
 #define CSP_CAN_STOP_EVENT (0x01)
@@ -28,6 +30,7 @@ typedef struct {
 	struct k_msgq rx_msgq;
 	uint8_t rx_msgq_buf[CONFIG_CSP_CAN_RX_MSGQ_DEPTH * sizeof(struct can_frame)];
 	struct k_thread rx_thread;
+	atomic_t rx_passes;
 	size_t rx_stack_index;
 	int filter_id;
 	struct k_event stop_can_event;
@@ -45,6 +48,14 @@ static K_THREAD_STACK_ARRAY_DEFINE(rx_stack,
    keeps its own slot, including while a stop attempt has failed. */
 static bool rx_stack_used[CONFIG_CSP_CAN_RX_THREAD_NUM];
 
+uint32_t csp_can_rx_passes(const csp_iface_t * iface) {
+	if (iface == NULL || iface->driver_data == NULL) {
+		return 0;
+	}
+	can_context_t * ctx = iface->driver_data;
+	return (uint32_t)atomic_get(&ctx->rx_passes);
+}
+
 static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 
 	int ret;
@@ -52,6 +63,7 @@ static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 	struct k_msgq * rx_msgq = arg1;
 	csp_iface_t * iface = arg2;
 	struct k_event * stop_can_event = arg3;
+	can_context_t * ctx = iface->driver_data;
 
 	while (true) {
 		/*
@@ -61,6 +73,8 @@ static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 		if (k_event_wait(stop_can_event, CSP_CAN_STOP_EVENT, false, K_NO_WAIT) != 0) {
 			break;
 		}
+
+		atomic_inc(&ctx->rx_passes);
 
 		/* Read CAN frame */
 		ret = k_msgq_get(rx_msgq, &frame, CSP_CAN_RX_MSGQ_TIME_OUT);
@@ -248,6 +262,7 @@ int csp_can_open_and_add_interface(const struct device * device, const char * if
 	ctx->device = device;
 	ctx->filter_id = -1;
 	ctx->rx_stack_index = rx_stack_index;
+	atomic_set(&ctx->rx_passes, 0);
 	k_event_init(&ctx->stop_can_event);
 	k_mutex_init(&ctx->tx_lock);
 	k_sem_init(&ctx->tx_done, 0, 1);
@@ -292,6 +307,9 @@ int csp_can_open_and_add_interface(const struct device * device, const char * if
 		goto cleanup_iface;
 	}
 	rx_stack_used[rx_stack_index] = true;
+	char thread_name[sizeof("csp_rx_") + CSP_IFLIST_NAME_MAX];
+	snprintf(thread_name, sizeof(thread_name), "csp_rx_%s", ctx->name);
+	k_thread_name_set(rx_tid, thread_name);
 
 	/* Enable CAN */
 	ret = can_start(device);

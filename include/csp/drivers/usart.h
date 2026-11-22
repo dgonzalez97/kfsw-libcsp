@@ -63,6 +63,14 @@ typedef void (*csp_usart_callback_t)(void * user_data, uint8_t * buf, size_t len
  */
 int csp_usart_open(const csp_usart_conf_t * conf, csp_usart_callback_t rx_callback, void * user_data, csp_usart_fd_t * fd);
 
+#if (CSP_ZEPHYR)
+/**
+ * Wrapping receive-loop pass count, including idle passes. Unknown devices
+ * return zero. Call after serialized open has completed; contexts never close.
+ */
+uint32_t csp_usart_rx_passes(csp_usart_fd_t fd);
+#endif
+
 /**
  * Write data on open UART.
  *
