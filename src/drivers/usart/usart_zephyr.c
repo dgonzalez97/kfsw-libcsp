@@ -4,6 +4,8 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel/thread.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
+#include <stdio.h>
 
 LOG_MODULE_DECLARE(libcsp, CONFIG_LIBCSP_LOG_LEVEL);
 
@@ -13,6 +15,7 @@ typedef struct {
 	void * user_data;
 	csp_usart_fd_t fd;
 	struct k_thread rx_thread;
+	atomic_t rx_passes;
 	int cbuf_len;
 	uint8_t cbuf[CONFIG_CSP_UART_RX_BUFFER_LENGTH + 1];
 } usart_context_t;
@@ -20,6 +23,18 @@ typedef struct {
 static K_THREAD_STACK_ARRAY_DEFINE(uart_rx_stack,
 								   CONFIG_CSP_UART_RX_THREAD_NUM, CONFIG_CSP_UART_RX_THREAD_STACK_SIZE);
 static uint8_t uart_rx_thread_idx = 0;
+/* Open is serialized by the caller; contexts live for the image lifetime. */
+static usart_context_t * uart_contexts[CONFIG_CSP_UART_RX_THREAD_NUM];
+
+uint32_t csp_usart_rx_passes(csp_usart_fd_t fd) {
+	for (size_t i = 0; i < CONFIG_CSP_UART_RX_THREAD_NUM; i++) {
+		usart_context_t * ctx = uart_contexts[i];
+		if (ctx != NULL && ctx->fd == fd) {
+			return (uint32_t)atomic_get(&ctx->rx_passes);
+		}
+	}
+	return 0;
+}
 
 K_MUTEX_DEFINE(uart_driver_lock);
 
@@ -84,6 +99,7 @@ void csp_usart_rx_thread(void * arg1, void * arg2, void * arg3) {
 	LOG_DBG("[%s] start uart rx polling thread", ctx->name);
 
 	while (true) {
+		atomic_inc(&ctx->rx_passes);
 		int ret = csp_usart_zephyr_process_char(ctx);
 
 		if (ret < 0) {
@@ -115,6 +131,7 @@ int csp_usart_open(const csp_usart_conf_t * conf, csp_usart_callback_t rx_callba
 	ctx->user_data = user_data;
 	ctx->fd = device_get_binding(conf->device);
 	ctx->cbuf_len = 0;
+	atomic_set(&ctx->rx_passes, 0);
 
 	if (!device_is_ready(ctx->fd)) {
 		LOG_ERR("%s: [%s] Failed to bind UART device\n", __func__, conf->device);
@@ -133,7 +150,10 @@ int csp_usart_open(const csp_usart_conf_t * conf, csp_usart_callback_t rx_callba
 		LOG_ERR("%s: [%s] k_thread_create() failed", __func__, conf->device);
 		return CSP_ERR_DRIVER;
 	}
-	uart_rx_thread_idx++;
+	char thread_name[sizeof("csp_rx_") + CSP_IFLIST_NAME_MAX];
+	snprintf(thread_name, sizeof(thread_name), "csp_rx_%s", ctx->name);
+	k_thread_name_set(rx_tid, thread_name);
+	uart_contexts[uart_rx_thread_idx++] = ctx;
 
 	*return_fd = ctx->fd;
 

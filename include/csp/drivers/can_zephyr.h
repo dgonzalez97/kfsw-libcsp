@@ -13,6 +13,9 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/can.h>
 
+/** Maximum idle wait before the receiver makes another pass. */
+#define CSP_CAN_RX_IDLE_WAKE_MS 1000U
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -61,6 +64,13 @@ int csp_can_set_rx_filter(csp_iface_t * iface, uint16_t filter_addr, uint16_t fi
  *  @return #CSP_ERR_NONE on success, otherwise an error code.
 */
 int csp_can_stop(csp_iface_t * iface);
+
+/**
+ * Wrapping receive-loop pass count, including idle passes. NULL returns zero.
+ * iface must be a live Zephyr CAN interface; serialize against stop/reopen.
+ * A successful stop invalidates iface and all reads through it.
+ */
+uint32_t csp_can_rx_passes(const csp_iface_t * iface);
 
 #ifdef __cplusplus
 }
