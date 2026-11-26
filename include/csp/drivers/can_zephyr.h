@@ -58,10 +58,12 @@ int csp_can_set_rx_filter(csp_iface_t * iface, uint16_t filter_addr, uint16_t fi
  * On failure, the interface and context remain owned by this driver. Do not
  * free them or reuse their resources; retry stop with the same interface.
  * A stopped controller (-EALREADY) permits a previous failed stop to finish.
+ * Stop sending before stopping: a frame in flight refuses the stop.
  * Success removes the interface and frees its context, invalidating iface.
  *
  *  @param[in] iface Interface to stop.
- *  @return #CSP_ERR_NONE on success, otherwise an error code.
+ *  @return #CSP_ERR_NONE on success, #CSP_ERR_BUSY if a frame is in flight
+ *  (nothing was changed), otherwise an error code.
 */
 int csp_can_stop(csp_iface_t * iface);
 

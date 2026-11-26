@@ -401,24 +401,32 @@ int csp_can_stop(csp_iface_t * iface) {
 
 	ctx = iface->driver_data;
 
+	/* A sender holds the lock while it waits for its frame, and the context
+	   it waits on is freed below. */
+	if (k_mutex_lock(&ctx->tx_lock, K_NO_WAIT) != 0) {
+		LOG_WRN("[%s] frame in flight; stop refused", iface->name);
+		return CSP_ERR_BUSY;
+	}
+
 	ret = can_stop(ctx->device);
 	if ((ret < 0) && (ret != -EALREADY)) {
 		LOG_WRN("[%s] can_stop() failed; resources retained. error: %d", iface->name, ret);
-		return ret;
+		goto unlock;
 	}
 
 	/* A timed-out send still owns its callback context. Some controllers do
 	   not deliver that callback synchronously when stopped. */
 	if (ctx->tx_pending) {
 		if (k_sem_take(&ctx->tx_done, CSP_CAN_TX_TIME_OUT) < 0) {
-			return CSP_ERR_TIMEDOUT;
+			ret = CSP_ERR_TIMEDOUT;
+			goto unlock;
 		}
 		ctx->tx_pending = false;
 	}
 
 	ret = csp_can_finish_rx_thread(ctx);
 	if (ret < 0) {
-		return ret;
+		goto unlock;
 	}
 
 	(void)csp_can_remove_interface(&ctx->iface);
@@ -427,8 +435,12 @@ int csp_can_stop(csp_iface_t * iface) {
 
 	LOG_DBG("Stop CAN interface: %s. ret: %d", iface->name, ret);
 
+	k_mutex_unlock(&ctx->tx_lock);
 	k_free(ctx);
+	return ret;
 
+unlock:
+	k_mutex_unlock(&ctx->tx_lock);
 end:
 	return ret;
 }

@@ -27,8 +27,10 @@ stop, pending TX completion or RX join fails. The caller can retry stop; an
 already stopped controller does not prevent cleanup. RX stack slots belong to
 individual contexts, so stopping an earlier interface cannot release a later
 thread's stack. Failed startup rollback also retains resources if RX cannot
-join, leaving the interface discoverable for explicit stop. Lifecycle callers
-must serialize changes and quiesce other interface users before stopping.
+join, leaving the interface discoverable for explicit stop. Stop returns
+`CSP_ERR_BUSY` and changes nothing while a sender holds the transmit lock, so it
+cannot free the context a frame in flight is waiting on. Lifecycle callers must
+serialize changes and quiesce other interface users before stopping.
 
 `CSP_REPRODUCIBLE_BUILDS` exists upstream but the Zephyr module could not set
 it, so a CMP ident reply always carried the compile date of
