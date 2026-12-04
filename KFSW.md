@@ -3,6 +3,12 @@
 Fork of `libcsp/libcsp`. K-FSW pins a revision of the `kfsw` branch in its
 `west.yml`, so the pin cannot move under a release.
 
+Base: upstream `develop` at `5ba0ccf` (2026-10-17, "ident: Extending the CSP
+ident command with application configurable data"), rebased onto on
+2026-12-04 (B046). It brings in upstream's KISS write-failure propagation
+(`a4ecaa5`) and RDP acking fixes (`cba1c7a`, `2d226f8`); the K-FSW changes
+below applied on top without conflicts.
+
 | Change | Files | Upstream |
 | --- | --- | --- |
 | Stamp the source address on loopback sends | `src/csp_io.c` | not submitted |
