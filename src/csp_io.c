@@ -98,7 +98,10 @@ static inline int is_same_subnet(csp_iface_t * iface, csp_iface_t * routed_from)
 	} 
 
 	/* Do not send to interface with similar subnet (split horizon) */
-	if (csp_iflist_is_within_subnet(iface->addr, routed_from)) { 
+	/* A zero prefix disables connected-subnet routing. Such interfaces may
+	 * share a node address while reaching independent links via the table. */
+	if (routed_from != NULL && routed_from->netmask != 0 &&
+	    csp_iflist_is_within_subnet(iface->addr, routed_from)) { 
 		return 1;
 	}
 
