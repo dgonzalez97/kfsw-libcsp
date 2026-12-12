@@ -69,6 +69,38 @@ START_TEST(test_clone_frame_begin_fixed)
 }
 END_TEST
 
+START_TEST(test_reserve_exhaustion_and_recovery) {
+	csp_packet_t * held[CSP_BUFFER_COUNT];
+	csp_init();
+	for (unsigned int i = 0; i < CSP_BUFFER_COUNT - CSP_BUFFER_RESERVED_COUNT; i++) {
+		held[i] = i % 2 ? csp_buffer_get_isr(0) : csp_buffer_get(0);
+		ck_assert_ptr_nonnull(held[i]);
+		ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT - i - 1);
+	}
+	ck_assert_ptr_null(csp_buffer_get(0));
+	ck_assert_ptr_null(csp_buffer_get_isr(0));
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_RESERVED_COUNT);
+	for (unsigned int i = CSP_BUFFER_COUNT - CSP_BUFFER_RESERVED_COUNT; i < CSP_BUFFER_COUNT; i++) {
+		held[i] = csp_buffer_get_always();
+		ck_assert_ptr_nonnull(held[i]);
+	}
+	ck_assert_int_eq(csp_buffer_remaining(), 0);
+	ck_assert_ptr_null(csp_buffer_get(0));
+	ck_assert_ptr_null(csp_buffer_get_isr(0));
+	for (unsigned int i = 0; i < CSP_BUFFER_COUNT; i++) {
+		if (i % 2)
+			csp_buffer_free_isr(held[i]);
+		else
+			csp_buffer_free(held[i]);
+	}
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
+	csp_packet_t * packet = csp_buffer_get(0);
+	ck_assert_ptr_nonnull(packet);
+	csp_buffer_free(packet);
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
+}
+END_TEST
+
 Suite * buffer_suite(void)
 {
 	Suite *s;
@@ -79,6 +111,7 @@ Suite * buffer_suite(void)
 	tc_alloc = tcase_create("allocate");
 	tcase_add_test(tc_alloc, test_alloc_clean_734);
 	tcase_add_test(tc_alloc, test_clone_frame_begin_fixed);
+	tcase_add_test(tc_alloc, test_reserve_exhaustion_and_recovery);
 	suite_add_tcase(s, tc_alloc);
 
 	return s;

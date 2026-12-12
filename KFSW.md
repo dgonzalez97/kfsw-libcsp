@@ -11,6 +11,7 @@ below applied on top without conflicts.
 
 | Change | Files | Upstream |
 | --- | --- | --- |
+| Drop and count KISS frames when the buffer reserve is reached | `src/interfaces/csp_if_kiss.c` | not submitted |
 | Stamp the source address on loopback sends | `src/csp_io.c` | not submitted |
 | Bound the wait for a CAN frame to be sent | `src/drivers/can/can_zephyr.c` | not submitted |
 | Retain CAN resources until RX and pending TX callbacks finish | `src/drivers/can/can_zephyr.c`, `include/csp/drivers/can_zephyr.h` | not submitted |
@@ -42,6 +43,20 @@ serialize changes and quiesce other interface users before stopping.
 it, so a CMP ident reply always carried the compile date of
 `csp_cmp_ident.c`. That file is rarely rebuilt, so the date said nothing about
 the running image. `CONFIG_CSP_REPRODUCIBLE_BUILDS` turns the option on.
+
+KISS RX uses fallible task/ISR allocation and keeps the existing two-buffer
+reserve. On exhaustion it counts a drop, skips the frame and resumes at FEND.
+Previously `get_always()` consumed the reserve and called the panic hook, then
+spun forever before the NULL skip-frame branch could run.
+
+Hosted interrupted-FTP traces at 512 and 65,536 written bytes account for all
+32 buffers at the panic: 31 in the router FIFO and one delivered to its waiting
+reader. A reconnect replays queued RDP control and PUT data from the interrupted
+connection. The cooperative UART reader can admit this burst before the router
+resumes. No outstanding connection/RDP retention or unmatched release was found
+at exhaustion. Bounded admission lets that finite burst drain; it does not change
+global panic semantics, buffer counts or scheduling. Physical overload and
+reconnect recovery still require hardware acceptance.
 
 Rules for this fork:
 
