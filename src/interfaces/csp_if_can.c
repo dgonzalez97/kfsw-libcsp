@@ -1,5 +1,6 @@
 #include <csp/interfaces/csp_if_can.h>
 
+#include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
 #include <endian.h>
@@ -42,12 +43,28 @@ enum cfp_frame_t {
 	CFP_MORE = 1
 };
 
+/* A BEGIN frame always opens a new packet. When one is already held under the same key, its end was lost
+ * and the packet counter in the key has wrapped: drop the leftover, or it would swallow the new packet. */
+static csp_packet_t * csp_can_drop_leftover(csp_iface_t * iface, csp_packet_t * packet, bool begin, int * task_woken) {
+
+	if (packet == NULL || !begin) {
+		return packet;
+	}
+
+	csp_dbg_can_errno = CSP_DBG_CAN_ERR_FRAME_LOST;
+	iface->frame++;
+	csp_can_pbuf_free(iface->interface_data, packet, 1, task_woken);
+
+	return NULL;
+}
+
 static int csp_can1_rx(csp_iface_t * iface, uint32_t id, const uint8_t * data, uint8_t dlc, int * task_woken) {
 
 	csp_can_interface_data_t * ifdata = iface->interface_data;
 
 	/* Bind incoming frame to a packet buffer */
 	csp_packet_t * packet = csp_can_pbuf_find(ifdata, id, CFP_ID_CONN_MASK, task_woken);
+	packet = csp_can_drop_leftover(iface, packet, CFP_TYPE(id) == CFP_BEGIN, task_woken);
 	if (packet == NULL) {
 		if (CFP_TYPE(id) == CFP_BEGIN) {
 			uint8_t header[CFP1_CSP_HEADER_SIZE];
@@ -267,6 +284,7 @@ static int csp_can2_rx(csp_iface_t * iface, uint32_t id, const uint8_t * data, u
 
 	/* Bind incoming frame to a packet buffer */
 	csp_packet_t * packet = csp_can_pbuf_find(ifdata, id, CFP2_ID_CONN_MASK, task_woken);
+	packet = csp_can_drop_leftover(iface, packet, (id & (CFP2_BEGIN_MASK << CFP2_BEGIN_OFFSET)) != 0, task_woken);
 	if (packet == NULL) {
 		if (id & (CFP2_BEGIN_MASK << CFP2_BEGIN_OFFSET)) {
 
