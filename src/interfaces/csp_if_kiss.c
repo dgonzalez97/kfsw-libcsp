@@ -184,7 +184,9 @@ void csp_kiss_rx(csp_iface_t * iface, const uint8_t * buf, size_t len, void * px
 						break;
 					}
 
-					/* Break after the end char */
+					/* Nothing between two delimiters: this one may open a frame,
+					 * so its command byte is still to come. */
+					ifdata->rx_first = true;
 					break;
 				}
 
@@ -204,6 +206,13 @@ void csp_kiss_rx(csp_iface_t * iface, const uint8_t * buf, size_t len, void * px
 				/* Should not append in this mode, but guard against possible NULL dereference */
 				if (ifdata->rx_packet == NULL) {
 					iface->rx_error++;
+					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
+					break;
+				}
+
+				/* A delimiter is never escaped: the byte before it was lost. */
+				if (inputbyte == FEND) {
+					iface->frame++;
 					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
 					break;
 				}

@@ -12,6 +12,7 @@ below applied on top without conflicts.
 | Change | Files | Upstream |
 | --- | --- | --- |
 | Drop and count KISS frames when the buffer reserve is reached | `src/interfaces/csp_if_kiss.c` | not submitted |
+| Keep the KISS frame that follows an empty or cut one | `src/interfaces/csp_if_kiss.c` | not submitted |
 | Stamp the source address on loopback sends | `src/csp_io.c` | not submitted |
 | Keep the CAN reassembly ABI while building with unused parameter warnings enabled | `src/interfaces/csp_if_can_pbuf.c` | not submitted |
 | Bound the wait for a CAN frame to be sent | `src/drivers/can/can_zephyr.c` | not submitted |
@@ -49,6 +50,11 @@ KISS RX uses fallible task/ISR allocation and keeps the existing two-buffer
 reserve. On exhaustion it counts a drop, skips the frame and resumes at FEND.
 Previously `get_always()` consumed the reserve and called the panic hook, then
 spun forever before the NULL skip-frame branch could run.
+
+A KISS frame without a payload, such as a zero byte read from a line break
+between two delimiters, left the decoder waiting for payload. It then took the
+command byte of the next frame for data, and that good frame failed its CRC. A
+delimiter after an escape byte was skipped, which joined two frames.
 
 Hosted interrupted-FTP traces at 512 and 65,536 written bytes account for all
 32 buffers at the panic: 31 in the router FIFO and one delivered to its waiting
