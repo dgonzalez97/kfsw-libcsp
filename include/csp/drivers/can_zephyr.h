@@ -9,6 +9,8 @@
  *  @note This driver requires the CAN driver for target board.
 */
 
+#include <stdbool.h>
+
 #include <csp/interfaces/csp_if_can.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/can.h>
@@ -22,6 +24,9 @@ extern "C" {
 
 /**
  * Open CAN and add CSP interface.
+ *
+ * A controller that refuses to start is not an error: the interface is added
+ * and the start is tried again, see csp_can_is_started().
  *
  * Serialize interface lifecycle calls and keep users quiescent during stop.
  * If startup rollback cannot join the RX thread, the failed interface remains
@@ -73,6 +78,13 @@ int csp_can_stop(csp_iface_t * iface);
  * A successful stop invalidates iface and all reads through it.
  */
 uint32_t csp_can_rx_passes(const csp_iface_t * iface);
+
+/**
+ * False while the controller of an open interface has refused to start. The
+ * receive thread tries again on every pass; sends fail until it succeeds.
+ * The same lifetime rules as csp_can_rx_passes() apply. NULL returns false.
+ */
+bool csp_can_is_started(const csp_iface_t * iface);
 
 #ifdef __cplusplus
 }

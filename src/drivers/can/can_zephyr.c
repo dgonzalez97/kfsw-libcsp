@@ -39,6 +39,8 @@ typedef struct {
 	int tx_status;
 	/* A frame whose completion never arrived is still with the controller. */
 	bool tx_pending;
+	/* The controller refused to start. The RX thread keeps trying. */
+	atomic_t start_failed;
 } can_context_t;
 
 static K_THREAD_STACK_ARRAY_DEFINE(rx_stack,
@@ -54,6 +56,14 @@ uint32_t csp_can_rx_passes(const csp_iface_t * iface) {
 	}
 	can_context_t * ctx = iface->driver_data;
 	return (uint32_t)atomic_get(&can_rx_passes[ctx->rx_stack_index]);
+}
+
+bool csp_can_is_started(const csp_iface_t * iface) {
+	if (iface == NULL || iface->driver_data == NULL) {
+		return false;
+	}
+	can_context_t * ctx = iface->driver_data;
+	return atomic_get(&ctx->start_failed) == 0;
 }
 
 static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
@@ -75,6 +85,11 @@ static void csp_can_rx_thread(void * arg1, void * arg2, void * arg3) {
 		}
 
 		atomic_inc(&can_rx_passes[ctx->rx_stack_index]);
+
+		if (atomic_get(&ctx->start_failed) != 0 && can_start(ctx->device) == 0) {
+			atomic_clear(&ctx->start_failed);
+			LOG_WRN("[%s] controller started late", iface->name);
+		}
 
 		/* Read CAN frame */
 		ret = k_msgq_get(rx_msgq, &frame, CSP_CAN_RX_MSGQ_TIME_OUT);
@@ -314,8 +329,12 @@ int csp_can_open_and_add_interface(const struct device * device, const char * if
 	/* Enable CAN */
 	ret = can_start(device);
 	if (ret < 0) {
-		LOG_ERR("[%s] can_start() failed, error: %d", ctx->name, ret);
-		goto cleanup_thread;
+		/* Some controllers cannot start while the bus is held dominant. Keep
+		   the interface, so that its routes stay valid, and try again from
+		   the RX thread. Sends fail until then. */
+		LOG_ERR("[%s] can_start() failed, error: %d; trying again", ctx->name, ret);
+		atomic_set(&ctx->start_failed, 1);
+		ret = CSP_ERR_NONE;
 	}
 
 	if (return_iface) {
@@ -326,17 +345,10 @@ int csp_can_open_and_add_interface(const struct device * device, const char * if
 
 	/*
 	 * The following section is for restoring acquired resources when
-	 * something fails. If the RX thread cannot finish, its interface remains
-	 * registered so the retained context can be stopped explicitly later.
-	 * In addition to this, we've chosen not to restore the
+	 * something fails. We've chosen not to restore the
 	 * CAN bit rate. If this causes any issues, please open an issue
 	 * on GitHub.
 	 */
-cleanup_thread:
-	if (csp_can_finish_rx_thread(ctx) < 0) {
-		return ret;
-	}
-
 cleanup_iface:
 	(void)csp_can_remove_interface(&ctx->iface);
 
@@ -393,6 +405,7 @@ int csp_can_stop(csp_iface_t * iface) {
 
 	int ret;
 	can_context_t * ctx;
+	bool may_start_late;
 
 	if ((iface == NULL) || (iface->driver_data == NULL)) {
 		ret = CSP_ERR_INVAL;
@@ -400,6 +413,7 @@ int csp_can_stop(csp_iface_t * iface) {
 	}
 
 	ctx = iface->driver_data;
+	may_start_late = atomic_get(&ctx->start_failed) != 0;
 
 	/* A sender holds the lock while it waits for its frame, and the context
 	   it waits on is freed below. */
@@ -427,6 +441,11 @@ int csp_can_stop(csp_iface_t * iface) {
 	ret = csp_can_finish_rx_thread(ctx);
 	if (ret < 0) {
 		goto unlock;
+	}
+
+	/* The RX thread may have started the controller after can_stop() above. */
+	if (may_start_late) {
+		(void)can_stop(ctx->device);
 	}
 
 	(void)csp_can_remove_interface(&ctx->iface);
