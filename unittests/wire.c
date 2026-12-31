@@ -5,6 +5,7 @@
 #include "../include/csp/csp_id.h"
 #include "../include/csp/interfaces/csp_if_can.h"
 #include "../include/csp/interfaces/csp_if_kiss.h"
+#include "../src/csp_buffer_private.h"
 #include "../src/csp_qfifo.h"
 
 typedef struct {
@@ -130,6 +131,34 @@ static void kiss_frame(csp_iface_t * iface, kiss_capture_t * capture, size_t len
 	ck_assert_int_eq(csp_kiss_tx(iface, CSP_NO_VIA_ADDRESS, packet, 1), CSP_ERR_NONE);
 }
 
+static int reject_kiss(void * driver, const uint8_t * data, size_t length) {
+	(void)data;
+	*(size_t *)driver += length;
+	return CSP_ERR_TX;
+}
+
+START_TEST(test_kiss_oversized_tx_never_starts) {
+	size_t attempted = 0;
+	csp_kiss_interface_data_t ifdata = {.tx_func = reject_kiss};
+	csp_iface_t iface = {.name = "KISS-test", .interface_data = &ifdata, .driver_data = &attempted};
+	csp_init();
+	csp_packet_t * packet = csp_buffer_get(0);
+	ck_assert_ptr_nonnull(packet);
+	/* A driver that rejects the first write also prevents any payload access. */
+	packet->length = CSP_BUFFER_SIZE + 1;
+	ck_assert_int_eq(csp_kiss_tx(&iface, CSP_NO_VIA_ADDRESS, packet, 1), CSP_ERR_INVAL);
+	ck_assert_uint_eq(attempted, 0);
+#if CSP_ENABLE_KISS_CRC
+	packet->length = CSP_BUFFER_SIZE - 3;
+	ck_assert_int_eq(csp_kiss_tx(&iface, CSP_NO_VIA_ADDRESS, packet, 1), CSP_ERR_TX);
+	ck_assert_uint_eq(attempted, 0);
+#endif
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT - 1);
+	csp_buffer_free(packet);
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
+}
+END_TEST
+
 static void kiss_allocation_recovery(int version, void * woken) {
 	kiss_capture_t capture = {0};
 	csp_kiss_interface_data_t ifdata = {.tx_func = capture_kiss};
@@ -157,7 +186,8 @@ static void kiss_allocation_recovery(int version, void * woken) {
 	ck_assert_int_eq(iface.drop, 2);
 	ck_assert_int_eq(csp_buffer_remaining(), 0);
 	for (unsigned int i = 0; i < CSP_BUFFER_COUNT; i++) csp_buffer_free(held[i]);
-	for (size_t i = 0; i < capture.length; i++) csp_kiss_rx(&iface, capture.bytes + i, 1, woken);
+	/* Reuse the delimiter that ended the dropped frame. */
+	for (size_t i = 1; i < capture.length; i++) csp_kiss_rx(&iface, capture.bytes + i, 1, woken);
 	csp_qfifo_t input;
 	ck_assert_int_eq(csp_qfifo_read(&input), CSP_ERR_NONE);
 	ck_assert_ptr_eq(input.iface, &iface);
@@ -207,6 +237,72 @@ START_TEST(test_kiss_exact_capacity_and_malformed_recovery) {
 		ck_assert_ptr_null(ifdata.rx_packet);
 		ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
 	}
+}
+END_TEST
+
+static void expect_kiss_payload(csp_iface_t * iface, size_t length) {
+	csp_qfifo_t input;
+	ck_assert_int_eq(csp_qfifo_read(&input), CSP_ERR_NONE);
+	ck_assert_ptr_eq(input.iface, iface);
+	ck_assert_ptr_nonnull(input.packet);
+	ck_assert_uint_eq(input.packet->length, length);
+	ck_assert_uint_eq(input.packet->id.dst, 16);
+	for (size_t i = 0; i < length; i++) {
+		ck_assert_int_eq(input.packet->data[i], i % 2 ? 0xdb : 0xc0);
+	}
+	csp_buffer_free(input.packet);
+}
+
+START_TEST(test_kiss_shared_delimiter) {
+	static const uint8_t cut[] = {0xc0, 0x00, 0x11, 0xdb, 0xc0};
+	int woken = 0;
+	for (int version = 1; version <= 2; version++) {
+		kiss_capture_t a, b;
+		csp_kiss_interface_data_t ifdata = {.tx_func = capture_kiss};
+		csp_iface_t iface = {.name = "KISS-test", .interface_data = &ifdata, .driver_data = &a};
+		csp_conf.version = version;
+		csp_init();
+		ck_assert_int_eq(csp_kiss_add_interface(&iface), CSP_ERR_NONE);
+		kiss_frame(&iface, &a, 7);
+		iface.driver_data = &b;
+		kiss_frame(&iface, &b, 13);
+
+		/* The closing FEND also introduces the next command. */
+		csp_kiss_rx(&iface, cut, sizeof(cut), &woken);
+		ck_assert_int_eq(iface.frame, 1);
+		csp_kiss_rx(&iface, a.bytes + 1, a.length - 1, &woken);
+		csp_kiss_rx(&iface, b.bytes + 1, b.length - 1, &woken);
+		ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT - 2);
+		expect_kiss_payload(&iface, 7);
+		expect_kiss_payload(&iface, 13);
+		ck_assert_ptr_null(ifdata.rx_packet);
+		ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
+		ck_assert_int_eq(iface.frame, 1);
+	}
+}
+END_TEST
+
+START_TEST(test_kiss_invalid_escape_and_non_data_commands) {
+	kiss_capture_t capture;
+	csp_kiss_interface_data_t ifdata = {.tx_func = capture_kiss};
+	csp_iface_t iface = {.name = "KISS-test", .interface_data = &ifdata, .driver_data = &capture};
+	csp_init();
+	ck_assert_int_eq(csp_kiss_add_interface(&iface), CSP_ERR_NONE);
+	kiss_frame(&iface, &capture, 11);
+
+	/* Discarding just the escape would leave an otherwise valid frame. */
+	static const uint8_t bad_escape[] = {0xc0, 0x00, 0xdb, 0x01};
+	csp_kiss_rx(&iface, bad_escape, sizeof(bad_escape), NULL);
+	csp_kiss_rx(&iface, capture.bytes + 2, capture.length - 2, NULL);
+	ck_assert_int_eq(iface.frame, 1);
+	static const uint8_t commands[] = {0x0e, 0x10};
+	for (size_t i = 0; i < sizeof(commands); i++) {
+		csp_kiss_rx(&iface, commands + i, 1, NULL);
+		csp_kiss_rx(&iface, capture.bytes + 2, capture.length - 2, NULL);
+	}
+	csp_kiss_rx(&iface, capture.bytes + 1, capture.length - 1, NULL);
+	expect_kiss_payload(&iface, 11);
+	ck_assert_int_eq(csp_buffer_remaining(), CSP_BUFFER_COUNT);
 }
 END_TEST
 
@@ -281,6 +377,9 @@ Suite * wire_suite(void) {
 	tcase_add_test(tc, test_kiss_exact_capacity_and_malformed_recovery);
 	tcase_add_test(tc, test_kiss_router_fifo_saturation_preserves_ownership);
 	tcase_add_test(tc, test_kiss_rx_burst_preserves_reserve_and_drains);
+	tcase_add_test(tc, test_kiss_oversized_tx_never_starts);
+	tcase_add_test(tc, test_kiss_shared_delimiter);
+	tcase_add_test(tc, test_kiss_invalid_escape_and_non_data_commands);
 	suite_add_tcase(s, tc);
 
 	return s;

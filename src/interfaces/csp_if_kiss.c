@@ -30,12 +30,17 @@ int csp_kiss_tx(csp_iface_t * iface, uint16_t via, csp_packet_t * packet, int fr
 	csp_kiss_interface_data_t * ifdata = iface->interface_data;
 	void * driver = iface->driver_data;
 
+	if (packet->length > sizeof(packet->data)) {
+		return CSP_ERR_INVAL;
+	}
+
 	/* Lock (before modifying packet) */
 	csp_usart_lock(driver);
 
 #if CSP_ENABLE_KISS_CRC
-	/* Add CRC32 checksum */
-	csp_crc32_append(packet);
+	if (csp_crc32_append(packet) != CSP_ERR_NONE) {
+		goto tx_err;
+	}
 #endif
 
 	/* Save the outgoing id in the buffer */
@@ -91,152 +96,97 @@ tx_err:
 	return CSP_ERR_TX;
 }
 
-/**
- * Decode received data and eventually route the packet.
- */
-void csp_kiss_rx(csp_iface_t * iface, const uint8_t * buf, size_t len, void * pxTaskWoken) {
+static void kiss_finish(csp_iface_t * iface, csp_kiss_interface_data_t * ifdata, void * pxTaskWoken) {
+	csp_packet_t * packet = ifdata->rx_packet;
 
+	if (ifdata->rx_mode == KISS_MODE_ESCAPED) {
+		/* A raw delimiter after FESC means the escape was cut short. */
+		iface->frame++;
+		return;
+	}
+	if (ifdata->rx_mode != KISS_MODE_STARTED || ifdata->rx_length == 0 || packet == NULL) {
+		return;
+	}
+
+	packet->frame_length = ifdata->rx_length;
+	if (csp_id_strip(packet) < 0) {
+		iface->frame++;
+		return;
+	}
+#if CSP_ENABLE_KISS_CRC
+	if (csp_crc32_verify(packet) != CSP_ERR_NONE) {
+		iface->frame++;
+		return;
+	}
+#endif
+
+	/* Only a complete frame transfers ownership to the router. */
+	ifdata->rx_packet = NULL;
+	csp_qfifo_write(packet, iface, pxTaskWoken);
+}
+
+static void kiss_start(csp_iface_t * iface, csp_kiss_interface_data_t * ifdata, void * pxTaskWoken) {
+	if (ifdata->rx_packet == NULL) {
+		ifdata->rx_packet = pxTaskWoken ? csp_buffer_get_isr(0) : csp_buffer_get(0);
+	}
+	if (ifdata->rx_packet == NULL) {
+		iface->drop++;
+		ifdata->rx_mode = KISS_MODE_SKIP_FRAME;
+		return;
+	}
+
+	csp_id_setup_rx(ifdata->rx_packet);
+	ifdata->rx_mode = KISS_MODE_STARTED;
+}
+
+void csp_kiss_rx(csp_iface_t * iface, const uint8_t * buf, size_t len, void * pxTaskWoken) {
 	csp_kiss_interface_data_t * ifdata = iface->interface_data;
 
 	while (len--) {
+		uint8_t byte = *buf++;
 
-		/* Input */
-		uint8_t inputbyte = *buf++;
-
-		/* A closing delimiter does not need another byte of packet storage. */
-		if (ifdata->rx_packet != NULL &&
-		    &ifdata->rx_packet->frame_begin[ifdata->rx_length] >=
-			    &ifdata->rx_packet->data[sizeof(ifdata->rx_packet->data)] &&
-		    !(ifdata->rx_mode == KISS_MODE_STARTED && inputbyte == FEND)) {
-			iface->rx_error++;
+		/* A raw FEND always ends this frame and may also open the next one.
+		 * Defer allocation until a data command follows the delimiter. */
+		if (byte == FEND) {
+			kiss_finish(iface, ifdata, pxTaskWoken);
 			ifdata->rx_mode = KISS_MODE_NOT_STARTED;
 			ifdata->rx_length = 0;
+			ifdata->rx_first = true;
+			continue;
+		}
+		if (ifdata->rx_mode == KISS_MODE_NOT_STARTED) {
+			if (ifdata->rx_first && byte == TNC_DATA) {
+				kiss_start(iface, ifdata, pxTaskWoken);
+			}
+			ifdata->rx_first = false;
+			continue;
+		}
+		if (ifdata->rx_mode == KISS_MODE_SKIP_FRAME) {
+			continue;
 		}
 
-		switch (ifdata->rx_mode) {
-
-			case KISS_MODE_NOT_STARTED:
-
-				/* Skip any characters until End char detected */
-				if (inputbyte != FEND) {
-					break;
-				}
-
-				if (ifdata->rx_packet == NULL) {
-					ifdata->rx_packet = pxTaskWoken ? csp_buffer_get_isr(0) : csp_buffer_get(0);
-				}
-
-				/* If no more memory, skip frame */
-				if (ifdata->rx_packet == NULL) {
-					ifdata->rx_mode = KISS_MODE_SKIP_FRAME;
-					iface->drop++;
-					break;
-				}
-
-				/* Start transfer */
-				csp_id_setup_rx(ifdata->rx_packet);
-				ifdata->rx_length = 0;
-				ifdata->rx_mode = KISS_MODE_STARTED;
-				ifdata->rx_first = true;
-				break;
-
-			case KISS_MODE_STARTED:
-
-				/* Escape char */
-				if (inputbyte == FESC) {
-					ifdata->rx_mode = KISS_MODE_ESCAPED;
-					break;
-				}
-
-				/* Should not append in this mode, but guard against possible NULL dereference */
-				if (ifdata->rx_packet == NULL) {
-					iface->rx_error++;
-					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-					break;
-				}
-
-				/* End Char */
-				if (inputbyte == FEND) {
-
-					/* Accept message */
-					if (ifdata->rx_length > 0) {
-
-						ifdata->rx_packet->frame_length = ifdata->rx_length;
-						if (csp_id_strip(ifdata->rx_packet) < 0) {
-							iface->frame++;
-							ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-							break;
-						}
-
-#if CSP_ENABLE_KISS_CRC
-						/* Validate CRC */
-						if (csp_crc32_verify(ifdata->rx_packet) != CSP_ERR_NONE) {
-							iface->frame++;
-							ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-							break;
-						}
-#endif
-
-						/* Send back into CSP, notice calling from task so last argument must be NULL! */
-						csp_qfifo_write(ifdata->rx_packet, iface, pxTaskWoken);
-						ifdata->rx_packet = NULL;
-						ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-						break;
-					}
-
-					/* Nothing between two delimiters: this one may open a frame,
-					 * so its command byte is still to come. */
-					ifdata->rx_first = true;
-					break;
-				}
-
-				/* Skip the first char after FEND which is TNC_DATA (0x00) */
-				if (ifdata->rx_first) {
-					ifdata->rx_first = false;
-					break;
-				}
-
-				/* Valid data char */
-				ifdata->rx_packet->frame_begin[ifdata->rx_length++] = inputbyte;
-
-				break;
-
-			case KISS_MODE_ESCAPED:
-
-				/* Should not append in this mode, but guard against possible NULL dereference */
-				if (ifdata->rx_packet == NULL) {
-					iface->rx_error++;
-					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-					break;
-				}
-
-				/* A delimiter is never escaped: the byte before it was lost. */
-				if (inputbyte == FEND) {
-					iface->frame++;
-					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-					break;
-				}
-
-				/* Escaped escape char */
-				if (inputbyte == TFESC)
-					ifdata->rx_packet->frame_begin[ifdata->rx_length++] = FESC;
-
-				/* Escaped fend char */
-				if (inputbyte == TFEND)
-					ifdata->rx_packet->frame_begin[ifdata->rx_length++] = FEND;
-
-				/* Go back to started mode */
-				ifdata->rx_mode = KISS_MODE_STARTED;
-				break;
-
-			case KISS_MODE_SKIP_FRAME:
-
-				/* Just wait for end char */
-				if (inputbyte == FEND)
-					ifdata->rx_mode = KISS_MODE_NOT_STARTED;
-
-				break;
+		csp_packet_t * packet = ifdata->rx_packet;
+		if (packet == NULL || &packet->frame_begin[ifdata->rx_length] >= &packet->data[sizeof(packet->data)]) {
+			iface->rx_error++;
+			ifdata->rx_mode = KISS_MODE_SKIP_FRAME;
+			continue;
 		}
+		if (ifdata->rx_mode == KISS_MODE_ESCAPED) {
+			if (byte == TFEND) {
+				byte = FEND;
+			} else if (byte == TFESC) {
+				byte = FESC;
+			} else {
+				iface->frame++;
+				ifdata->rx_mode = KISS_MODE_SKIP_FRAME;
+				continue;
+			}
+			ifdata->rx_mode = KISS_MODE_STARTED;
+		} else if (byte == FESC) {
+			ifdata->rx_mode = KISS_MODE_ESCAPED;
+			continue;
+		}
+		packet->frame_begin[ifdata->rx_length++] = byte;
 	}
 }
 

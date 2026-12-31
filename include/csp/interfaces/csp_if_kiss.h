@@ -30,7 +30,7 @@ typedef int (*csp_kiss_driver_tx_t)(void *driver_data, const uint8_t * data, siz
  * KISS Rx mode/state.
  */
 typedef enum {
-	KISS_MODE_NOT_STARTED,  /**< No start detected */
+	KISS_MODE_NOT_STARTED,  /**< Waiting for a delimiter or command */
 	KISS_MODE_STARTED,      /**< Started on a KISS frame */
 	KISS_MODE_ESCAPED,      /**< Rx escape character */
 	KISS_MODE_SKIP_FRAME,   /**< Skip remaining frame, wait for end character */
@@ -43,8 +43,7 @@ typedef struct {
 	csp_kiss_driver_tx_t tx_func; /**< Tx function */
 	csp_kiss_mode_t rx_mode; /**< Rx mode/state. */
 	unsigned int rx_length; /**< Rx length */
-	bool rx_first; /**< Rx first - if set, waiting for first character
-						(== TNC_DATA) after start */
+	bool rx_first; /**< A delimiter was seen, so the next byte is a command. */
 	csp_packet_t * rx_packet; /**< CSP packet for storing Rx data. */
 } csp_kiss_interface_data_t;
 
@@ -65,10 +64,10 @@ int csp_kiss_add_interface(csp_iface_t * iface);
 int csp_kiss_tx(csp_iface_t * iface, uint16_t via, csp_packet_t * packet, int from_me);
 
 /**
- * Process received CAN frame.
+ * Decode a chunk of a KISS stream.
  *
- * Called from driver when a chunk of data has been received. Once a complete
- * frame has been received, the CSP packet will be routed on.
+ * Adjacent frames may share a delimiter. Only the port 0 data command
+ * (0x00) carries CSP packets. An invalid escape discards the current frame.
  *
  * @param[in] iface incoming interface.
  * @param[in] buf received data.
