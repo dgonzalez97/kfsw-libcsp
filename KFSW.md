@@ -13,6 +13,7 @@ below applied on top without conflicts.
 | --- | --- | --- |
 | Drop and count KISS frames when the buffer reserve is reached | `src/interfaces/csp_if_kiss.c` | not submitted |
 | Stamp the source address on loopback sends | `src/csp_io.c` | not submitted |
+| Keep the CAN reassembly ABI while building with unused parameter warnings enabled | `src/interfaces/csp_if_can_pbuf.c` | not submitted |
 | Bound the wait for a CAN frame to be sent | `src/drivers/can/can_zephyr.c` | not submitted |
 | Retain CAN resources until RX and pending TX callbacks finish | `src/drivers/can/can_zephyr.c`, `include/csp/drivers/can_zephyr.h` | not submitted |
 | Zephyr option to leave the build date out of CMP ident | `zephyr/Kconfig`, `zephyr/CMakeLists.txt` | not submitted |
