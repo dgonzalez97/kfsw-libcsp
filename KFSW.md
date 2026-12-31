@@ -17,6 +17,10 @@ below applied on top without conflicts.
 | Keep the CAN reassembly ABI while building with unused parameter warnings enabled | `src/interfaces/csp_if_can_pbuf.c` | not submitted |
 | Bound the wait for a CAN frame to be sent | `src/drivers/can/can_zephyr.c` | not submitted |
 | Retain CAN resources until RX and pending TX callbacks finish | `src/drivers/can/can_zephyr.c`, `include/csp/drivers/can_zephyr.h` | not submitted |
+| Limit the RDP options a peer asks for; drop RDP packets too short to read | `src/csp_rdp.c` | not submitted |
+| Give back the RDP control buffer when its copy cannot be made, and accept the next SYN | `src/csp_rdp.c` | not submitted |
+| Wait, for a limited time, for a buffer to send an RDP packet; close the connection when none comes | `src/csp_rdp.c`, `src/csp_rdp_queue.c`, `src/csp_rdp_queue.h` | not submitted |
+| Keep an RDP connection attempt going when an old connection is reset | `src/csp_rdp.c` | not submitted |
 | Zephyr option to leave the build date out of CMP ident | `zephyr/Kconfig`, `zephyr/CMakeLists.txt` | not submitted |
 
 `csp_send_direct()` short-circuits packets addressed to the local node straight
@@ -55,6 +59,19 @@ A KISS frame without a payload, such as a zero byte read from a line break
 between two delimiters, left the decoder waiting for payload. It then took the
 command byte of the next frame for data, and that good frame failed its CRC. A
 delimiter after an escape byte was skipped, which joined two frames.
+
+The SYN of an RDP peer sets the window and every timeout of the connection.
+They were taken as sent: a timeout of 24 days kept a connection slot for ever, a
+window of zero blocked the sender, and a window above `CSP_RDP_MAX_WINDOW`
+overran the retransmission queue, which drops the copy without a word. The
+window is now 1 to `CSP_RDP_MAX_WINDOW`, the connection timeout 1 to 60 s, the
+packet timeout 0.1 to 30 s and the ACK timeout at most the packet timeout. The
+wire format is unchanged, and the usual libcsp settings are inside the limits.
+
+`csp_send()` returns nothing, so a caller never learned that RDP had no buffer
+for the copy it keeps, and the peer received the next packet as if nothing was
+missing. `csp_rdp_send()` now waits for the window, the queue and the buffer
+together, for one connection timeout at most, and then resets the connection.
 
 Hosted interrupted-FTP traces at 512 and 65,536 written bytes account for all
 32 buffers at the panic: 31 in the router FIFO and one delivered to its waiting

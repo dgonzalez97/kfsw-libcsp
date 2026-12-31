@@ -91,6 +91,10 @@ int csp_rdp_queue_tx_size(void) {
     return csp_queue_size(tx_queue);
 }
 
+int csp_rdp_queue_tx_free(void) {
+    return csp_queue_free(tx_queue);
+}
+
 void csp_rdp_queue_tx_add(csp_conn_t * conn, csp_packet_t * packet) {
     packet->conn = conn;
     if (csp_queue_enqueue(tx_queue, &packet, 0) != CSP_QUEUE_OK) {

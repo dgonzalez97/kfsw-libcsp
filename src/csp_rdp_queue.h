@@ -6,6 +6,7 @@ void csp_rdp_queue_init(void);
 void csp_rdp_queue_flush(csp_conn_t * conn);
 
 int csp_rdp_queue_tx_size(void);
+int csp_rdp_queue_tx_free(void);
 void csp_rdp_queue_tx_add(csp_conn_t * conn, csp_packet_t * packet);
 csp_packet_t * csp_rdp_queue_tx_get(csp_conn_t * conn);
 

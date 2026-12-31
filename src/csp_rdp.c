@@ -32,6 +32,16 @@
 #define CSP_USE_RDP_FAST_CLOSE 1
 #endif
 
+/* Limits for the options a peer asks for in its SYN. The peer does not learn of
+ * a change: a smaller window here only means fewer packets in flight from this
+ * side, and an earlier ACK is always valid. */
+#define RDP_CONN_TIMEOUT_MIN_MS 1000U
+#define RDP_CONN_TIMEOUT_MAX_MS 60000U
+#define RDP_PACKET_TIMEOUT_MIN_MS 100U
+#define RDP_PACKET_TIMEOUT_MAX_MS 30000U
+
+/* Time between two looks for a free buffer in csp_rdp_send() */
+#define RDP_BUFFER_RETRY_MS 10U
 
 
 static uint32_t csp_rdp_window_size = 4;
@@ -145,7 +155,10 @@ static int csp_rdp_send_cmp(csp_conn_t * conn, csp_packet_t * packet, int flags,
 	/* Send copy to tx_queue, before sending packet to IF */
 	if (flags & RDP_SYN) {
 		csp_packet_t * rdp_packet = csp_buffer_clone(packet);
-		if (rdp_packet == NULL) return CSP_ERR_NOMEM;
+		if (rdp_packet == NULL) {
+			csp_buffer_free(packet);
+			return CSP_ERR_NOMEM;
+		}
 		rdp_packet->timestamp_tx = csp_get_ms();
 		csp_rdp_queue_tx_add(conn, rdp_packet);
 	}
@@ -433,9 +446,35 @@ void csp_rdp_check_timeouts(csp_conn_t * conn) {
 
 }
 
+static uint32_t csp_rdp_limit(uint32_t value, uint32_t min, uint32_t max) {
+	if (value < min) {
+		return min;
+	}
+	return (value > max) ? max : value;
+}
+
+/* Take the options from a SYN, within limits this node can honour */
+static void csp_rdp_set_peer_options(csp_conn_t * conn, const csp_packet_t * packet) {
+
+	conn->rdp.window_size = csp_rdp_limit(be32toh(packet->data32[0]), 1, CSP_RDP_MAX_WINDOW);
+	conn->rdp.conn_timeout = csp_rdp_limit(be32toh(packet->data32[1]), RDP_CONN_TIMEOUT_MIN_MS, RDP_CONN_TIMEOUT_MAX_MS);
+	conn->rdp.packet_timeout = csp_rdp_limit(be32toh(packet->data32[2]), RDP_PACKET_TIMEOUT_MIN_MS, RDP_PACKET_TIMEOUT_MAX_MS);
+	conn->rdp.delayed_acks = be32toh(packet->data32[3]);
+	conn->rdp.ack_timeout = csp_rdp_limit(be32toh(packet->data32[4]), 0, conn->rdp.packet_timeout);
+	conn->rdp.ack_delay_count = csp_rdp_limit(be32toh(packet->data32[5]), 0, conn->rdp.window_size);
+}
+
 bool csp_rdp_new_packet(csp_conn_t * conn, csp_packet_t * packet) {
 
 	bool close_connection = false;
+
+	/* Without a complete header there is nothing to act on. A connection made
+	 * for this packet alone is closed again. */
+	if (packet->length < sizeof(rdp_header_t)) {
+		csp_rdp_error("RDP %p: Packet without a complete header\n", (void *)conn);
+		csp_buffer_free(packet);
+		return (conn->rdp.state == RDP_CLOSED) && (conn->dest_socket != NULL);
+	}
 
 	/* Get RX header and convert to host byte-order */
 	rdp_header_t * rx_header = csp_rdp_header_ref(packet);
@@ -456,7 +495,15 @@ bool csp_rdp_new_packet(csp_conn_t * conn, csp_packet_t * packet) {
 	/* If a RESET was received. */
 	if (rx_header->flags & RDP_RST) {
 
-		if (rx_header->flags & RDP_ACK) {
+		/* The peer may still reset the connection that used this port before.
+		 * Its numbers say nothing about the SYN on its way, so keep trying. */
+		if (conn->rdp.state == RDP_SYN_SENT) {
+			csp_rdp_protocol("RDP %p: RST received in SYN-SENT - ignored\n", (void *)conn);
+			goto discard_open;
+		}
+
+		if ((rx_header->flags & RDP_ACK) &&
+			csp_rdp_seq_between(rx_header->ack_nr, conn->rdp.snd_una - 1, conn->rdp.snd_nxt - 1)) {
 			/* Store current ack'ed sequence number */
 			conn->rdp.snd_una = rx_header->ack_nr + 1;
 		}
@@ -511,6 +558,12 @@ bool csp_rdp_new_packet(csp_conn_t * conn, csp_packet_t * packet) {
 				goto discard_close;
 			}
 
+			/* A SYN carries six options before the header */
+			if (packet->length < 6 * sizeof(uint32_t) + sizeof(rdp_header_t)) {
+				csp_rdp_error("RDP %p: SYN without options\n", (void *)conn);
+				goto discard_close;
+			}
+
 			csp_rdp_protocol("RDP %p: SYN-Received\n", (void *)conn);
 
 			/* Setup TX seq. */
@@ -525,12 +578,7 @@ bool csp_rdp_new_packet(csp_conn_t * conn, csp_packet_t * packet) {
 			conn->rdp.rcv_lsa = rx_header->seq_nr;
 
 			/* Store RDP options */
-			conn->rdp.window_size = be32toh(packet->data32[0]);
-			conn->rdp.conn_timeout = be32toh(packet->data32[1]);
-			conn->rdp.packet_timeout = be32toh(packet->data32[2]);
-			conn->rdp.delayed_acks = be32toh(packet->data32[3]);
-			conn->rdp.ack_timeout = be32toh(packet->data32[4]);
-			conn->rdp.ack_delay_count = be32toh(packet->data32[5]);
+			csp_rdp_set_peer_options(conn, packet);
 			csp_rdp_protocol("RDP %p: window size %" PRIu32 ", conn timeout %" PRIu32 ", packet timeout %" PRIu32 ", delayed acks: %" PRIu32 ", ack timeout %" PRIu32 ", ack each %" PRIu32 " packet\n",
 							 (void *)conn, conn->rdp.window_size, conn->rdp.conn_timeout, conn->rdp.packet_timeout,
 							 conn->rdp.delayed_acks, conn->rdp.ack_timeout, conn->rdp.ack_delay_count);
@@ -539,7 +587,12 @@ bool csp_rdp_new_packet(csp_conn_t * conn, csp_packet_t * packet) {
 			conn->rdp.state = RDP_SYN_RCVD;
 
 			/* Send SYN/ACK */
-			csp_rdp_send_cmp(conn, NULL, RDP_ACK | RDP_SYN, conn->rdp.snd_iss, conn->rdp.rcv_irs);
+			if (csp_rdp_send_cmp(conn, NULL, RDP_ACK | RDP_SYN, conn->rdp.snd_iss, conn->rdp.rcv_irs) != CSP_ERR_NONE) {
+				/* Nothing was sent. Forget the connection, so the next SYN is not
+				 * taken for a duplicate. */
+				conn->rdp.state = RDP_CLOSED;
+				goto discard_close;
+			}
 
 			goto discard_open;
 
@@ -821,22 +874,48 @@ int csp_rdp_send(csp_conn_t * conn, csp_packet_t * packet) {
 		return CSP_ERR_RESET;
 	}
 
-	/* Wait here for RDP to become ready or the connection to be closed */
+	/* Wait here for the window, a place in the TX queue and a buffer for the copy,
+	 * or for the connection to be closed. The last free place in the queue is left
+	 * alone: the router takes a packet out and puts it back while it retransmits. */
+	const uint32_t start = csp_get_ms();
+	csp_packet_t * rdp_packet;
 	while (1) {
-		if (conn->rdp.state == RDP_CLOSE_WAIT || conn->rdp.state == RDP_CLOSED) {
+		if (conn->rdp.state != RDP_OPEN) {
 			csp_rdp_error("RDP %p: ERROR cannot send, connection closed by peer or timeout\n", (void *)conn);
 			return CSP_ERR_RESET;
 		}
-		if (csp_rdp_is_conn_ready_for_tx(conn) == true)
-			break;
-		csp_rdp_protocol("RDP %p: Waiting for window update before sending seq %u\n", (void *)conn, conn->rdp.snd_nxt);
-		csp_bin_sem_wait(&conn->rdp.tx_wait, conn->rdp.conn_timeout);
+
+		const bool window_open = csp_rdp_is_conn_ready_for_tx(conn);
+		if (window_open && (csp_rdp_queue_tx_free() > 1)) {
+			rdp_packet = csp_buffer_get(0);
+			if (rdp_packet != NULL) {
+				break;
+			}
+		}
+
+		/* csp_send() cannot report an error. A packet that is given up must not
+		 * leave a gap nobody sees, so the connection ends here. */
+		const uint32_t waited = csp_get_ms() - start;
+		if (waited >= conn->rdp.conn_timeout) {
+			csp_rdp_error("RDP %p: ERROR cannot send within the connection timeout, closing\n", (void *)conn);
+			csp_conn_close(conn, CSP_RDP_CLOSED_BY_PROTOCOL);
+			(void)csp_conn_enqueue_packet(conn, NULL);
+			return CSP_ERR_TIMEDOUT;
+		}
+
+		uint32_t wait = conn->rdp.conn_timeout - waited;
+		if (window_open && (wait > RDP_BUFFER_RETRY_MS)) {
+			wait = RDP_BUFFER_RETRY_MS;
+		}
+		csp_rdp_protocol("RDP %p: Waiting before sending seq %u\n", (void *)conn, conn->rdp.snd_nxt);
+		csp_bin_sem_wait(&conn->rdp.tx_wait, wait);
 	}
 
 	/* Add RDP header */
 	rdp_header_t * tx_header = csp_rdp_header_add(packet);
 	if (tx_header == NULL) {
 		csp_rdp_error("RDP %p: No space for RDP header (send)\n", (void *)conn);
+		csp_buffer_free(rdp_packet);
 		return CSP_ERR_NOMEM;
 	}
 	tx_header->ack_nr = htobe16(conn->rdp.rcv_cur);
@@ -844,12 +923,7 @@ int csp_rdp_send(csp_conn_t * conn, csp_packet_t * packet) {
 	tx_header->flags |= RDP_ACK;
 
 	/* Send copy to tx_queue */
-	csp_packet_t * rdp_packet = csp_buffer_clone(packet);
-	if (rdp_packet == NULL) {
-		csp_rdp_error("RDP %p: Failed to allocate packet buffer\n", (void *)conn);
-		return CSP_ERR_NOMEM;
-	}
-
+	csp_buffer_copy(packet, rdp_packet);
 	rdp_packet->timestamp_tx = csp_get_ms();
 	csp_rdp_queue_tx_add(conn, rdp_packet);
 
