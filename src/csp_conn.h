@@ -90,4 +90,5 @@ csp_conn_t * csp_conn_new(csp_id_t idin, csp_id_t idout, csp_conn_type_t type);
 void csp_conn_check_timeouts(void);
 int csp_conn_get_rxq(int prio);
 int csp_conn_close(csp_conn_t * conn, uint8_t closed_by);
+void csp_conn_close_unposted(const csp_socket_t * socket);
 const csp_conn_t * csp_conn_get_array(size_t * size);  // for test purposes only!

@@ -21,6 +21,7 @@ below applied on top without conflicts.
 | Give back the RDP control buffer when its copy cannot be made, and accept the next SYN | `src/csp_rdp.c` | not submitted |
 | Wait, for a limited time, for a buffer to send an RDP packet; close the connection when none comes | `src/csp_rdp.c`, `src/csp_rdp_queue.c`, `src/csp_rdp_queue.h` | not submitted |
 | Keep an RDP connection attempt going when an old connection is reset | `src/csp_rdp.c` | not submitted |
+| Close the connections nobody accepted together with their socket | `src/csp_port.c`, `src/csp_conn.c`, `src/csp_conn.h` | not submitted |
 | Zephyr option to leave the build date out of CMP ident | `zephyr/Kconfig`, `zephyr/CMakeLists.txt` | not submitted |
 
 `csp_send_direct()` short-circuits packets addressed to the local node straight

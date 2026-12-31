@@ -244,6 +244,19 @@ int csp_conn_close(csp_conn_t * conn, uint8_t closed_by) {
 	return CSP_ERR_NONE;
 }
 
+/* Close the connections that are still on their way to a socket. User space
+ * does not know them, so nobody else would. */
+void csp_conn_close_unposted(const csp_socket_t * socket) {
+
+	for (int i = 0; i < CSP_CONN_MAX; i++) {
+		csp_conn_t * conn = &arr_conn[i];
+
+		if (conn->state == CONN_OPEN && conn->type == CONN_SERVER && conn->dest_socket == socket) {
+			csp_conn_close(conn, CSP_RDP_CLOSED_BY_ALL);
+		}
+	}
+}
+
 csp_conn_t * csp_connect(uint8_t prio, uint16_t dest, uint8_t dport, uint32_t timeout, uint32_t opts) {
 	(void)timeout; /* Avoid compiler warnings about unused parameter */
 

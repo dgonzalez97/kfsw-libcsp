@@ -168,12 +168,23 @@ int csp_socket_close(csp_socket_t * sock) {
 		}
 	}
 
-	if (sock->rx_queue != NULL) {
-		csp_packet_t * packet = NULL;
+	if (!csp_socket_is_conn_less(sock)) {
+		csp_conn_close_unposted(sock);
+	}
 
-		while (csp_queue_dequeue(sock->rx_queue, &packet, 0) == CSP_QUEUE_OK) {
-			if (packet != NULL) {
-				csp_buffer_free(packet);
+	if (sock->rx_queue != NULL) {
+		void * entry = NULL;
+
+		/* The queue holds packets or pending connections, see
+		 * csp_socket_init_rx_queue() */
+		while (csp_queue_dequeue(sock->rx_queue, &entry, 0) == CSP_QUEUE_OK) {
+			if (entry == NULL) {
+				continue;
+			}
+			if (csp_socket_is_conn_less(sock)) {
+				csp_buffer_free(entry);
+			} else {
+				csp_close(entry);
 			}
 		}
 		csp_queue_free(sock->rx_queue);
