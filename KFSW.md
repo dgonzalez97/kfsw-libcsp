@@ -1,11 +1,11 @@
 # K-FSW changes
 
-Fork of `libcsp/libcsp`. K-FSW pins a revision of the `kfsw` branch in its
-`west.yml`, so the pin cannot move under a release.
+K-FSW integrates changes to this fork of `libcsp/libcsp` on `develop`.
+The flight application pins an exact commit in `west.yml`.
 
 Base: upstream `develop` at `5ba0ccf` (2026-10-17, "ident: Extending the CSP
 ident command with application configurable data"), rebased onto on
-2026-12-04 (B046). It brings in upstream's KISS write-failure propagation
+2026-12-04. It brings in upstream's KISS write-failure propagation
 (`a4ecaa5`) and RDP acking fixes (`cba1c7a`, `2d226f8`); the K-FSW changes
 below applied on top without conflicts.
 
@@ -86,5 +86,5 @@ reconnect recovery still require hardware acceptance.
 Rules for this fork:
 
 - One commit per change, each with a reason in the message.
-- Rebase onto upstream `develop`; do not merge upstream into `kfsw`.
+- Rebase private work on upstream `develop` before integration. Keep published history intact.
 - Keep this file current. When it lists nothing, the fork is only a stable pin.
